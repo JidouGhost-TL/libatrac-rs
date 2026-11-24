@@ -1,1 +1,0 @@
-window.SIDEBAR_ITEMS = {"constant":["BAND_COEFFS","FRAME_SAMPLES"],"enum":["Atrac3Mode"],"fn":["f32_to_i16","synth_frame"],"struct":["Atrac3Decoder"]};

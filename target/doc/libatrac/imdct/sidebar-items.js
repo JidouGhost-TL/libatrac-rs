@@ -1,1 +1,0 @@
-window.SIDEBAR_ITEMS = {"constant":["PI"],"fn":["cos_f32","cos_mdct","imdct_full","mdct_full","pow_sqrt2","sin_f32","sine_window"],"struct":["Imdct"]};

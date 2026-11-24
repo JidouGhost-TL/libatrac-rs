@@ -1,1 +1,0 @@
-window.SIDEBAR_ITEMS = {"constant":["ATRAC3PLUS_GUID","ATRAC9_GUID","WAVE_FORMAT_ATRAC3","WAVE_FORMAT_EXTENSIBLE"],"enum":["AtracCodec"],"struct":["AtracWave","AtsConfig","FactChunk","SampleLoop"]};

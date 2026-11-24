@@ -1,1 +1,0 @@
-window.SIDEBAR_ITEMS = {"fn":["at9_spec_book","atrac3_spec_book","sf_book"],"static":["AT9_SPEC_LENGTHS","ATRAC3_SPEC_LENGTHS","SF_LENGTHS"],"struct":["HuffmanBook"]};
