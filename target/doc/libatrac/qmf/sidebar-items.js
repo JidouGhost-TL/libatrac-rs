@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["BANDS","PROTO_LEN"],"fn":["prototype","qmf_analysis","qmf_synthesis"],"struct":["QmfSynthesis"]};

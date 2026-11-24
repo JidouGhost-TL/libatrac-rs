@@ -1,0 +1,23 @@
+[package]
+name = "libatrac"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.70"
+license = "MIT OR Apache-2.0"
+readme = "README.md"
+description = "Standalone pure-Rust Sony ATRAC3 / ATRAC3+ / ATRAC9 audio decoder (clean-room)"
+keywords = ["atrac", "atrac3", "atrac9", "audio", "codec"]
+categories = ["multimedia::audio", "emulators", "no-std"]
+
+[features]
+default = ["std"]
+std = ["alloc"]
+alloc = []
+
+[dependencies]
+
+[dev-dependencies]
+
+[[bench]]
+name = "bench_audio"
+harness = false
