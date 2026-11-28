@@ -28,6 +28,7 @@
 extern crate alloc;
 
 pub mod atrac3;
+pub mod atrac3plus;
 pub mod atrac9;
 pub mod bitreader;
 pub mod container;
@@ -36,6 +37,7 @@ pub mod imdct;
 pub mod qmf;
 
 pub use atrac3::{Atrac3Decoder, Atrac3Mode};
+pub use atrac3plus::{Atrac3PlusDecoder, Atrac3PlusFrameHeader, ChannelUnitType};
 pub use atrac9::{At9ChannelConfig, At9Config, Atrac9Decoder};
 pub use container::{AtracCodec, AtracWave, AtsConfig, FactChunk, SampleLoop};
 

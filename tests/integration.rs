@@ -110,5 +110,6 @@ fn wave_atrac3_parse_and_packets() {
 fn decoders_are_send_sync() {
     fn assert_ss<T: Send + Sync>() {}
     assert_ss::<Atrac3Decoder>();
+    assert_ss::<libatrac::Atrac3PlusDecoder>();
     assert_ss::<Atrac9Decoder>();
 }

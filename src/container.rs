@@ -110,6 +110,7 @@ pub struct AtracWave<'a> {
     ats: Option<AtsConfig>,
     at9: Option<At9Config>,
     at9_version: Option<u32>,
+    atrac3_joint: bool,
     data: &'a [u8],
 }
 
@@ -155,8 +156,16 @@ impl<'a> AtracWave<'a> {
         let mut ats = None;
         let mut at9 = None;
         let mut at9_version = None;
+        let mut atrac3_joint = false;
         let codec = match tag {
-            WAVE_FORMAT_ATRAC3 => AtracCodec::Atrac3,
+            WAVE_FORMAT_ATRAC3 => {
+                // Sony ATRAC3 fmt extra data (14 bytes starting at offset 18):
+                // offset 24..26 (u16le) = coding_mode (1 = joint stereo)
+                if fmtb.len() >= 26 {
+                    atrac3_joint = u16le(fmtb, 24) == 1;
+                }
+                AtracCodec::Atrac3
+            }
             WAVE_FORMAT_EXTENSIBLE => {
                 if fmtb.len() < 40 {
                     return Err(Error::UnexpectedEof);
@@ -231,6 +240,7 @@ impl<'a> AtracWave<'a> {
             ats,
             at9,
             at9_version,
+            atrac3_joint: atrac3_joint || (codec == AtracCodec::Atrac3 && channels == 2 && block_align == 192),
             data,
         })
     }
@@ -282,6 +292,10 @@ impl<'a> AtracWave<'a> {
     /// True for ATRAC9 band-extension files.
     pub fn band_extension(&self) -> bool {
         self.at9_version == Some(2)
+    }
+    /// True for ATRAC3 joint-stereo streams (e.g. LP4).
+    pub fn atrac3_joint_stereo(&self) -> bool {
+        self.atrac3_joint
     }
     /// Coded payload (`data` chunk body).
     pub fn data(&self) -> &'a [u8] {
