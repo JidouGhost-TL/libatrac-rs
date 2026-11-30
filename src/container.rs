@@ -1,13 +1,188 @@
 //! RIFF/WAVE container parsing for ATRAC3 (`0x0270`), ATRAC3+ and ATRAC9
 //! (`0xFFFE` WAVEFORMATEXTENSIBLE), with zero-allocation views for `fact`,
-//! `smpl` loop points, [`AtsConfig`], and the ATRAC9 config word.
+//! `smpl` loop points, [`AtsConfig`], and the ATRAC9 [`At9Config`] header word.
 //!
-//! Use [`crate::Atrac3Decoder`], [`crate::Atrac3PlusDecoder`], or
-//! [`crate::Atrac9Decoder`] to decode the packet stream returned by
-//! [`AtracWave::packets`].
+//! Use [`crate::Atrac3Decoder`] or [`crate::Atrac3PlusDecoder`] to decode the
+//! ATRAC3 / ATRAC3+ packet streams returned by [`AtracWave::packets`]. ATRAC9
+//! containers are parsed for metadata inspection (`codec`, `at9_config`,
+//! `packets`, `fact`, `smpl`).
 
-use crate::atrac9::At9Config;
 use crate::{Error, Result};
+
+/// ATRAC9 channel layout (from `channel_config_index` in the 4-byte config word).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum At9ChannelConfig {
+    /// 1 ch, 1 block.
+    Monaural,
+    /// 2 ch dual-mono, 2 blocks.
+    DualMonaural,
+    /// 2 ch joint stereo, 1 block.
+    Stereo,
+    /// 6 ch (5.1), 4 blocks.
+    Ch5_1,
+    /// 8 ch (7.1), 5 blocks.
+    Ch7_1,
+    /// 4 ch, 2 blocks.
+    Ch4,
+}
+
+impl At9ChannelConfig {
+    /// Decode from index `0..=5`.
+    pub fn from_index(i: u8) -> Result<Self> {
+        Ok(match i {
+            0 => Self::Monaural,
+            1 => Self::DualMonaural,
+            2 => Self::Stereo,
+            3 => Self::Ch5_1,
+            4 => Self::Ch7_1,
+            5 => Self::Ch4,
+            _ => {
+                return Err(Error::InvalidField {
+                    what: "channel_config_index",
+                    value: i as u64,
+                })
+            }
+        })
+    }
+
+    /// Coded channel count (`1..=8`).
+    pub fn channels(self) -> u8 {
+        match self {
+            Self::Monaural => 1,
+            Self::DualMonaural | Self::Stereo => 2,
+            Self::Ch4 => 4,
+            Self::Ch5_1 => 6,
+            Self::Ch7_1 => 8,
+        }
+    }
+
+    /// Audio blocks per frame.
+    pub fn blocks(self) -> u8 {
+        match self {
+            Self::Monaural | Self::Stereo => 1,
+            Self::DualMonaural | Self::Ch4 => 2,
+            Self::Ch5_1 => 4,
+            Self::Ch7_1 => 5,
+        }
+    }
+
+    /// Block channel widths summing to [`channels`](Self::channels).
+    pub fn block_widths(self) -> &'static [u8] {
+        match self {
+            Self::Monaural => &[1],
+            Self::DualMonaural => &[1, 1],
+            Self::Stereo => &[2],
+            Self::Ch4 => &[2, 2],
+            Self::Ch5_1 => &[2, 1, 1, 2],
+            Self::Ch7_1 => &[2, 2, 1, 1, 2],
+        }
+    }
+
+    /// Human-readable layout name.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Monaural => "monaural",
+            Self::DualMonaural => "dual monaural",
+            Self::Stereo => "stereo",
+            Self::Ch5_1 => "5.1ch",
+            Self::Ch7_1 => "7.1ch",
+            Self::Ch4 => "4ch",
+        }
+    }
+}
+
+/// Decoded 4-byte ATRAC9 `configData` header word (MSB-first bit layout).
+///
+/// Used for RIFF/WAVE container metadata inspection; currently supports the
+/// standard 12/24/48 kHz sampling-rate indices (`1`, `4`, `7`) and 1- or
+/// 4-frame superframe indices (`0`, `2`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct At9Config {
+    /// Raw config bytes.
+    pub raw: [u8; 4],
+    /// Sampling-rate index (`1`, `4`, or `7`).
+    pub sampling_rate_index: u8,
+    /// Sample rate in Hz (`12000`, `24000`, or `48000`).
+    pub sample_rate: u32,
+    /// PCM samples per frame (`64`, `128`, or `256`).
+    pub frame_samples: u16,
+    /// Channel-config index (`0..=5`).
+    pub channel_config_index: u8,
+    /// Channel layout.
+    pub channel_config: At9ChannelConfig,
+    /// Frame-length index; frame bytes = `index + 1`.
+    pub frame_length_index: u16,
+    /// Superframe index (`0` or `2`).
+    pub super_frame_index: u8,
+    /// Frames per superframe (`1` or `4`).
+    pub frames_in_superframe: u8,
+    /// Reserved bits `(b23, b16, low3)`.
+    pub reserved: (u8, u8, u8),
+}
+
+impl At9Config {
+    /// Parse and validate a raw 4-byte ATRAC9 `configData` word.
+    pub fn parse(raw: [u8; 4]) -> Result<Self> {
+        let v = u32::from_be_bytes(raw);
+        let id = (v >> 24) as u8;
+        if id != 0xFE {
+            return Err(Error::InvalidField {
+                what: "configData atrac9_id",
+                value: id as u64,
+            });
+        }
+        let sampling_rate_index = ((v >> 20) & 0x7) as u8;
+        let channel_config_index = ((v >> 17) & 0x7) as u8;
+        let frame_length_index = ((v >> 5) & 0x7FF) as u16;
+        let super_frame_index = ((v >> 3) & 0x3) as u8;
+        let (sample_rate, frame_samples) = match sampling_rate_index {
+            1 => (12000, 64),
+            4 => (24000, 128),
+            7 => (48000, 256),
+            _ => {
+                return Err(Error::Unsupported(
+                    "ATRAC9 sampling_rate_index (only 1, 4, 7)",
+                ))
+            }
+        };
+        let frames_in_superframe = match super_frame_index {
+            0 => 1,
+            2 => 4,
+            _ => return Err(Error::Unsupported("ATRAC9 super_frame_index (only 0, 2)")),
+        };
+        Ok(Self {
+            raw,
+            sampling_rate_index,
+            sample_rate,
+            frame_samples,
+            channel_config_index,
+            channel_config: At9ChannelConfig::from_index(channel_config_index)?,
+            frame_length_index,
+            super_frame_index,
+            frames_in_superframe,
+            reserved: (
+                ((v >> 23) & 1) as u8,
+                ((v >> 16) & 1) as u8,
+                (v & 0x7) as u8,
+            ),
+        })
+    }
+
+    /// Bytes per coded frame.
+    pub fn frame_bytes(self) -> u32 {
+        self.frame_length_index as u32 + 1
+    }
+
+    /// Bytes per superframe.
+    pub fn superframe_bytes(self) -> u32 {
+        self.frame_bytes() * self.frames_in_superframe as u32
+    }
+
+    /// PCM samples per superframe per channel.
+    pub fn superframe_samples(self) -> u32 {
+        self.frame_samples as u32 * self.frames_in_superframe as u32
+    }
+}
 
 /// `wFormatTag` for ATRAC3.
 pub const WAVE_FORMAT_ATRAC3: u16 = 0x0270;
@@ -128,10 +303,11 @@ impl<'a> AtracWave<'a> {
             let id = &buf[pos..pos + 4];
             let len = u32le(buf, pos + 4) as usize;
             let body = pos + 8;
-            if body + len > buf.len() {
+            let end = body.checked_add(len).ok_or(Error::UnexpectedEof)?;
+            if end > buf.len() {
                 return Err(Error::UnexpectedEof);
             }
-            let chunk = &buf[body..body + len];
+            let chunk = &buf[body..end];
             match id {
                 b"fmt " => fmt = Some(chunk),
                 b"data" => {
@@ -144,7 +320,10 @@ impl<'a> AtracWave<'a> {
                 b"smpl" => smpl = Some(chunk),
                 _ => {}
             }
-            pos = body + len + (len & 1);
+            pos = match end.checked_add(len & 1) {
+                Some(next) => next,
+                None => break,
+            };
         }
         let fmtb = fmt.ok_or(Error::Malformed("no fmt chunk"))?;
         let data = data.ok_or(Error::Malformed("no data chunk"))?;
@@ -321,8 +500,9 @@ impl<'a> AtracWave<'a> {
         if s.len() < 36 || i >= self.loop_count() {
             return None;
         }
-        let o = 36 + i * 24;
-        if o + 24 > s.len() {
+        let o = i.checked_mul(24).and_then(|v| v.checked_add(36))?;
+        let end = o.checked_add(24)?;
+        if end > s.len() {
             return None;
         }
         Some(SampleLoop {
@@ -390,9 +570,25 @@ mod tests {
     }
     #[test]
     fn ats_word() {
-        // frame_bytes 344 → (43-1)*8? (raw&0x3FF)=42 → 344
+        // frame_bytes 344 → (raw&0x3FF)=42 → (42+1)*8 = 344
         let a = AtsConfig::from_word(42 | (2 << 10) | (2 << 13));
         assert_eq!(a.frame_bytes, 344);
         assert_eq!(a.channel_config, 2);
+    }
+
+    #[test]
+    fn at9_config_parse_and_reject() {
+        let c = At9Config::parse([0xFE, 0x74, 0x07, 0xF0]).unwrap();
+        assert_eq!(c.sample_rate, 48000);
+        assert_eq!(c.frame_samples, 256);
+        assert_eq!(c.channel_config, At9ChannelConfig::Stereo);
+        assert_eq!(c.frame_bytes(), 64);
+        assert_eq!(c.superframe_bytes(), 256);
+        assert_eq!(c.superframe_samples(), 1024);
+        assert!(At9Config::parse([0xFE, 0x04, 0x07, 0xF0]).is_err());
+        assert!(At9Config::parse([0xFF, 0x74, 0x07, 0xF0]).is_err());
+        assert!(At9Config::parse([0xFE, 0x74, 0x07, 0xF8]).is_err());
+        assert_eq!(At9ChannelConfig::Ch7_1.channels(), 8);
+        assert_eq!(At9ChannelConfig::Ch5_1.block_widths(), &[2, 1, 1, 2]);
     }
 }

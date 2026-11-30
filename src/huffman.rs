@@ -19,6 +19,63 @@ pub struct HuffmanBook {
 }
 
 impl HuffmanBook {
+    /// Build a canonical Huffman book at compile time from a valid static code-length table.
+    const fn from_static_lengths(lengths: &'static [u8]) -> Self {
+        assert!(lengths.len() <= 128, "huffman symbol count > 128");
+        let mut count = [0u16; 17];
+        let mut max_len = 0u8;
+        let mut i = 0;
+        while i < lengths.len() {
+            let l = lengths[i];
+            assert!(l <= 16, "huffman length > 16");
+            if l > 0 {
+                count[l as usize] += 1;
+                if l > max_len {
+                    max_len = l;
+                }
+            }
+            i += 1;
+        }
+        let mut kraft: u32 = 0;
+        let mut l = 1usize;
+        while l <= 16 {
+            kraft += (count[l] as u32) << (16 - l);
+            l += 1;
+        }
+        assert!(kraft <= (1 << 16), "huffman kraft overflow");
+
+        let mut first_code = [0u32; 17];
+        let mut first_idx = [0u16; 17];
+        let mut symbols = [0u16; 128];
+        let mut code = 0u32;
+        let mut idx = 0u16;
+        let mut len = 1u8;
+        while len <= 16 {
+            first_code[len as usize] = code;
+            first_idx[len as usize] = idx;
+            let mut s = 0;
+            while s < lengths.len() {
+                if lengths[s] == len {
+                    symbols[idx as usize] = s as u16;
+                    idx += 1;
+                    code += 1;
+                }
+                s += 1;
+            }
+            code <<= 1;
+            len += 1;
+        }
+        Self {
+            #[cfg(feature = "alloc")]
+            lengths,
+            first_code,
+            count,
+            first_idx,
+            symbols,
+            max_len,
+        }
+    }
+
     /// Build a canonical Huffman book from code lengths (`0` = symbol unused).
     /// Validates the Kraft inequality and supports up to 128 symbols.
     pub fn new(lengths: &'static [u8]) -> Result<Self> {
@@ -155,31 +212,20 @@ pub fn atrac3_huff_book(selector: usize) -> Result<HuffmanBook> {
     HuffmanBook::new(bits)
 }
 
+/// Precomputed Sony ATRAC3 spectral Huffman codebooks (index `selector - 1`).
+pub static ATRAC3_HUFF_BOOKS: [HuffmanBook; 7] = [
+    HuffmanBook::from_static_lengths(ATRAC3_HUFF_BITS_1),
+    HuffmanBook::from_static_lengths(ATRAC3_HUFF_BITS_2),
+    HuffmanBook::from_static_lengths(ATRAC3_HUFF_BITS_3),
+    HuffmanBook::from_static_lengths(ATRAC3_HUFF_BITS_4),
+    HuffmanBook::from_static_lengths(ATRAC3_HUFF_BITS_5),
+    HuffmanBook::from_static_lengths(ATRAC3_HUFF_BITS_6),
+    HuffmanBook::from_static_lengths(ATRAC3_HUFF_BITS_7),
+];
+
 /// All 7 Sony ATRAC3 spectral Huffman codebooks (index `selector - 1`).
 pub fn atrac3_huff_books() -> [HuffmanBook; 7] {
-    [
-        HuffmanBook::new(ATRAC3_HUFF_BITS_1).expect("static book 1 valid"),
-        HuffmanBook::new(ATRAC3_HUFF_BITS_2).expect("static book 2 valid"),
-        HuffmanBook::new(ATRAC3_HUFF_BITS_3).expect("static book 3 valid"),
-        HuffmanBook::new(ATRAC3_HUFF_BITS_4).expect("static book 4 valid"),
-        HuffmanBook::new(ATRAC3_HUFF_BITS_5).expect("static book 5 valid"),
-        HuffmanBook::new(ATRAC3_HUFF_BITS_6).expect("static book 6 valid"),
-        HuffmanBook::new(ATRAC3_HUFF_BITS_7).expect("static book 7 valid"),
-    ]
-}
-
-/// Scalefactor Huffman lengths (used by ATRAC9 helper).
-pub static SF_LENGTHS: &[u8] = &[4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4];
-/// ATRAC9 spectrum lengths (placeholder until Vita/PS4 corpus verification).
-pub static AT9_SPEC_LENGTHS: &[u8] = &[4, 4, 4, 4, 4, 4, 4, 4, 2, 5, 5, 5, 5, 5, 5, 5, 5];
-
-/// Get the scalefactor book.
-pub fn sf_book() -> HuffmanBook {
-    HuffmanBook::new(SF_LENGTHS).expect("static book valid")
-}
-/// Get the ATRAC9 spectral book.
-pub fn at9_spec_book() -> HuffmanBook {
-    HuffmanBook::new(AT9_SPEC_LENGTHS).expect("static book valid")
+    ATRAC3_HUFF_BOOKS.clone()
 }
 
 #[cfg(test)]

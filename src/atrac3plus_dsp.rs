@@ -324,7 +324,7 @@ pub(crate) fn imdct_subband(
 pub(crate) fn power_compensation(
     ctx: &ChannelUnitState,
     ch_index: usize,
-    sp: &mut [f32; FRAME_SAMPLES],
+    sp: &mut [f32],
     rng_index: usize,
     sb: usize,
 ) {

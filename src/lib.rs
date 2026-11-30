@@ -1,25 +1,8 @@
-//! Pure-Rust Sony ATRAC family audio decoder (clean-room implementation).
-//!
-//! `libatrac` decodes Sony ATRAC3, ATRAC3+ (16-band, 2048 samples/frame), and
-//! ATRAC9 compressed audio and parses the RIFF/WAVE containers that carry
-//! ATRAC3 (`0x0270`), ATRAC3+, and ATRAC9 (`0xFFFE` WAVEFORMATEXTENSIBLE).
-//!
-//! The crate has zero external dependencies, forbids unsafe code, and
-//! supports bare `no_std` as well as `no_std + alloc` and `std`.
-//!
-//! # Quick start
-//! ```no_run
-//! use libatrac::{Atrac3Decoder, Atrac3PlusDecoder, Atrac9Decoder, At9Config};
-//! let mut d3 = Atrac3Decoder::new(2, 384).unwrap();
-//! let mut pcm = [0i16; 2048];
-//! // d3.decode_i16(frame, &mut pcm).unwrap();
-//! let mut d3p = Atrac3PlusDecoder::new(2, 280).unwrap();
-//! let _ = &mut d3p;
-//! let cfg = At9Config::parse([0xFE, 0x74, 0x07, 0xF0]).unwrap();
-//! let mut d9 = Atrac9Decoder::new(cfg).unwrap();
-//! let _ = &mut d9;
-//! ```
-
+#![cfg_attr(feature = "alloc", doc = include_str!("../README.md"))]
+#![cfg_attr(
+    not(feature = "alloc"),
+    doc = "Pure-Rust Sony ATRAC3 / ATRAC3+ audio decoder and ATRAC RIFF/WAVE container parser (clean-room, `#![no_std]`)."
+)]
 #![cfg_attr(not(feature = "std"), no_std)]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -31,7 +14,6 @@ pub mod atrac3;
 pub mod atrac3plus;
 mod atrac3plus_dsp;
 mod atrac3plus_tables;
-pub mod atrac9;
 pub mod bitreader;
 pub mod container;
 pub mod huffman;
@@ -40,8 +22,9 @@ pub mod qmf;
 
 pub use atrac3::{Atrac3Decoder, Atrac3Mode};
 pub use atrac3plus::{Atrac3PlusDecoder, Atrac3PlusFrameHeader, ChannelUnitType};
-pub use atrac9::{At9ChannelConfig, At9Config, Atrac9Decoder};
-pub use container::{AtracCodec, AtracWave, AtsConfig, FactChunk, SampleLoop};
+pub use container::{
+    At9ChannelConfig, At9Config, AtracCodec, AtracWave, AtsConfig, FactChunk, SampleLoop,
+};
 
 use core::fmt;
 

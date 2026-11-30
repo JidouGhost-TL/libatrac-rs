@@ -589,16 +589,19 @@ fn decode_channel_code_tab(
             }
         }
         3 => {
-            if ch_num != 0 {
-                let vlc = if full { &CT_VLCS[3] } else { &CT_VLCS[0] };
-                let n = read_num_ct_values(br, used)?;
-                for i in 0..n {
-                    if ctx.channels[ch_num].qu_wordlen[i] != 0 {
-                        ctx.channels[ch_num].qu_tab_idx[i] =
-                            ref_tab[i].wrapping_add(vlc.decode(br)?) & mask;
-                    } else if ref_wl[i] != 0 {
-                        ctx.channels[ch_num].qu_tab_idx[i] = br.read(1)? as u8;
-                    }
+            if ch_num == 0 {
+                return Err(Error::InvalidBitstream(
+                    "atrac3+ invalid code table mode 3 on ch 0",
+                ));
+            }
+            let vlc = if full { &CT_VLCS[3] } else { &CT_VLCS[0] };
+            let n = read_num_ct_values(br, used)?;
+            for i in 0..n {
+                if ctx.channels[ch_num].qu_wordlen[i] != 0 {
+                    ctx.channels[ch_num].qu_tab_idx[i] =
+                        ref_tab[i].wrapping_add(vlc.decode(br)?) & mask;
+                } else if ref_wl[i] != 0 {
+                    ctx.channels[ch_num].qu_tab_idx[i] = br.read(1)? as u8;
                 }
             }
         }
@@ -1533,13 +1536,11 @@ fn decode_channel_unit(
 
 fn decode_residual_spectrum(
     ctx: &ChannelUnitState,
-    samples: &mut [[f32; FRAME_SAMPLES]; 2],
+    out: &mut [f32],
     num_channels: usize,
 ) {
     if ctx.mute_flag {
-        for ch in samples.iter_mut().take(num_channels) {
-            ch.fill(0.0);
-        }
+        out[..num_channels * FRAME_SAMPLES].fill(0.0);
         return;
     }
 
@@ -1555,7 +1556,8 @@ fn decode_residual_spectrum(
         rng_index += 128;
     }
 
-    for (ch, out_ch) in samples.iter_mut().enumerate().take(num_channels) {
+    for ch in 0..num_channels {
+        let out_ch = &mut out[ch * FRAME_SAMPLES..(ch + 1) * FRAME_SAMPLES];
         out_ch.fill(0.0);
         for qu in 0..ctx.used_quant_units {
             let wl = ctx.channels[ch].qu_wordlen[qu] as usize;
@@ -1576,19 +1578,18 @@ fn decode_residual_spectrum(
         }
     }
 
-    if ctx.is_stereo {
+    if ctx.is_stereo && num_channels == 2 {
+        let (ch0, ch1) = out.split_at_mut(FRAME_SAMPLES);
         for sb in 0..ctx.num_coded_subbands {
             let base = sb * SUBBAND_SAMPLES;
             if ctx.swap_channels[sb] != 0 {
                 for i in 0..SUBBAND_SAMPLES {
-                    let tmp = samples[0][base + i];
-                    samples[0][base + i] = samples[1][base + i];
-                    samples[1][base + i] = tmp;
+                    core::mem::swap(&mut ch0[base + i], &mut ch1[base + i]);
                 }
             }
             if ctx.negate_coeffs[sb] != 0 {
                 for i in 0..SUBBAND_SAMPLES {
-                    samples[1][base + i] = -samples[1][base + i];
+                    ch1[base + i] = -ch1[base + i];
                 }
             }
         }
@@ -1597,7 +1598,6 @@ fn decode_residual_spectrum(
 
 fn reconstruct_frame(
     ctx: &mut ChannelUnitState,
-    samples: &mut [[f32; FRAME_SAMPLES]; 2],
     out: &mut [f32],
     num_channels: usize,
 ) {
@@ -1608,12 +1608,18 @@ fn reconstruct_frame(
     let mut mdct_buf = [0.0f32; SUBBAND_SAMPLES * 2];
     let mut time_buf = [0.0f32; FRAME_SAMPLES];
 
-    for (ch, spec_ch) in samples.iter_mut().enumerate().take(num_channels) {
+    for ch in 0..num_channels {
+        let ch_buf = &mut out[ch * FRAME_SAMPLES..(ch + 1) * FRAME_SAMPLES];
         for sb in 0..n_sb {
             let base = sb * SUBBAND_SAMPLES;
             let wind_id = (ctx.channels[ch].wnd_shape_hist[prev][sb] << 1)
                 | ctx.channels[ch].wnd_shape_hist[cur][sb];
-            imdct_subband(&mut spec_ch[base..base + SUBBAND_SAMPLES], &mut mdct_buf, wind_id, sb);
+            imdct_subband(
+                &mut ch_buf[base..base + SUBBAND_SAMPLES],
+                &mut mdct_buf,
+                wind_id,
+                sb,
+            );
 
             let gc_now = ctx.channels[ch].gain_data_hist[prev][sb];
             let gc_next = ctx.channels[ch].gain_data_hist[cur][sb];
@@ -1641,8 +1647,7 @@ fn reconstruct_frame(
             }
         }
 
-        let out_ch = &mut out[ch * FRAME_SAMPLES..(ch + 1) * FRAME_SAMPLES];
-        ipqf_synthesize(&mut ctx.ipqf[ch], &time_buf, out_ch);
+        ipqf_synthesize(&mut ctx.ipqf[ch], &time_buf, ch_buf);
     }
 
     ctx.swap_history();
@@ -1654,6 +1659,9 @@ pub struct Atrac3PlusDecoder {
     channels: u16,
     frame_bytes: usize,
     frame_index: u64,
+    #[cfg(feature = "alloc")]
+    unit: alloc::boxed::Box<ChannelUnitState>,
+    #[cfg(not(feature = "alloc"))]
     unit: ChannelUnitState,
 }
 
@@ -1676,6 +1684,9 @@ impl Atrac3PlusDecoder {
             channels,
             frame_bytes,
             frame_index: 0,
+            #[cfg(feature = "alloc")]
+            unit: alloc::boxed::Box::new(ChannelUnitState::new()),
+            #[cfg(not(feature = "alloc"))]
             unit: ChannelUnitState::new(),
         })
     }
@@ -1724,7 +1735,6 @@ impl Atrac3PlusDecoder {
         };
 
         let mut decoded_unit = false;
-        let mut samples = [[0.0f32; FRAME_SAMPLES]; 2];
 
         while br.remaining() >= 2 {
             let unit_type = ChannelUnitType::from_bits(br.read(2)?)?;
@@ -1741,8 +1751,8 @@ impl Atrac3PlusDecoder {
                     }
                     self.unit.is_stereo = unit_type == ChannelUnitType::Stereo;
                     decode_channel_unit(&mut br, &mut self.unit, chs)?;
-                    decode_residual_spectrum(&self.unit, &mut samples, chs);
-                    reconstruct_frame(&mut self.unit, &mut samples, out, chs);
+                    decode_residual_spectrum(&self.unit, out, chs);
+                    reconstruct_frame(&mut self.unit, out, chs);
                     decoded_unit = true;
                 }
             }
@@ -1932,5 +1942,17 @@ mod tests {
         let mut out1_again = [0.0f32; FRAME_SAMPLES];
         dec.decode_f32_planar(&pkt, &mut out1_again).unwrap();
         assert_eq!(out1, out1_again);
+    }
+
+    #[test]
+    fn reject_code_table_mode_3_on_ch0() {
+        let mut ctx = ChannelUnitState::new();
+        ctx.used_quant_units = 4;
+        ctx.channels[0].qu_wordlen[0] = 2;
+        // table_type = 0 (1 bit), mode = 3 (0b11, 2 bits)
+        let buf = [0b0110_0000u8; 4];
+        let mut br = BitReader::new(&buf);
+        let err = decode_channel_code_tab(&mut br, &mut ctx, 0).unwrap_err();
+        assert!(matches!(err, Error::InvalidBitstream(_)));
     }
 }

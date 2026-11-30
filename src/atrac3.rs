@@ -11,8 +11,8 @@
 //! - 3-stage 48-tap symmetric QMF synthesis filterbank
 
 use crate::bitreader::BitReader;
-use crate::huffman::{atrac3_huff_books, HuffmanBook};
-use crate::imdct::{imdct_unwindowed_fast, sin_f64, sqrt_f32};
+use crate::huffman::ATRAC3_HUFF_BOOKS;
+use crate::imdct::{imdct_unwindowed_fast, sqrt_f32};
 use crate::qmf::SonyQmf4Band;
 use crate::{Error, Result};
 
@@ -44,98 +44,70 @@ const INV_MAX_QUANT: [f32; 8] = [
 const MATRIX_COEFFS: [f32; 8] = [0.0, 2.0, 2.0, 2.0, 0.0, 0.0, 1.0, 1.0];
 
 /// `2^((i - 15) / 3)` for `i in 0..64` (Sony ATRAC scale-factor table).
-fn build_sf_table() -> [f32; 64] {
-    const CBRT2: f64 = 1.259_921_049_894_873_2;
-    const CBRT4: f64 = 1.587_401_051_968_199_4;
-    let mut tab = [0.0f32; 64];
-    for (i, slot) in tab.iter_mut().enumerate() {
-        let exp = i as i32 - 15;
-        let q = exp.div_euclid(3);
-        let r = exp.rem_euclid(3);
-        let frac = match r {
-            0 => 1.0,
-            1 => CBRT2,
-            _ => CBRT4,
-        };
-        let mut p = 1.0f64;
-        if q >= 0 {
-            for _ in 0..q {
-                p *= 2.0;
-            }
-        } else {
-            for _ in 0..(-q) {
-                p *= 0.5;
-            }
-        }
-        *slot = (p * frac) as f32;
-    }
-    tab
-}
+#[allow(clippy::excessive_precision)]
+static SF_TABLE: [f32; 64] = [
+    0.03125, 0.0393725336, 0.0496062823, 0.0625, 0.0787450671, 0.0992125645, 0.125, 0.157490134,
+    0.198425129, 0.25, 0.314980268, 0.396850258, 0.5, 0.629960537, 0.793700516, 1.0,
+    1.25992107, 1.58740103, 2.0, 2.51984215, 3.17480206, 4.0, 5.0396843, 6.34960413,
+    8.0, 10.0793686, 12.6992083, 16.0, 20.1587372, 25.3984165, 32.0, 40.3174744,
+    50.796833, 64.0, 80.6349487, 101.593666, 128.0, 161.269897, 203.187332, 256.0,
+    322.539795, 406.374664, 512.0, 645.07959, 812.749329, 1024.0, 1290.15918, 1625.49866,
+    2048.0, 2580.31836, 3250.99731, 4096.0, 5160.63672, 6501.99463, 8192.0, 10321.2734,
+    13003.9893, 16384.0, 20642.5469, 26007.9785, 32768.0, 41285.0938, 52015.957, 65536.0,
+];
 
 /// `2^(4 - i)` for `i in 0..16` (gain level table).
-const fn build_gain_tab1() -> [f32; 16] {
-    let mut tab = [0.0f32; 16];
-    let mut i = 0usize;
-    while i < 16 {
-        let exp = 4 - i as i32;
-        let mut v = 1.0f32;
-        if exp > 0 {
-            let mut k = 0;
-            while k < exp {
-                v *= 2.0;
-                k += 1;
-            }
-        } else if exp < 0 {
-            let mut k = 0;
-            while k < -exp {
-                v *= 0.5;
-                k += 1;
-            }
-        }
-        tab[i] = v;
-        i += 1;
-    }
-    tab
-}
+const GAIN_TAB1: [f32; 16] = [
+    16.0, 8.0, 4.0, 2.0, 1.0, 0.5, 0.25, 0.125,
+    0.0625, 0.03125, 0.015625, 0.0078125, 0.00390625, 0.001953125, 0.0009765625, 0.00048828125,
+];
 
 /// `2^((i - 15) * -0.125)` for `i in 0..31` (gain interpolation multiplier table).
-fn build_gain_tab2() -> [f32; 31] {
-    const POW2_M1_8: f64 = 0.917_004_043_204_671_2; // 2^(-1/8)
-    const POW2_P1_8: f64 = 1.090_507_732_665_257_7; // 2^(+1/8)
-    let mut tab = [0.0f32; 31];
-    for (i, slot) in tab.iter_mut().enumerate() {
-        let d = i as i32 - 15;
-        let mut v = 1.0f64;
-        if d > 0 {
-            for _ in 0..d {
-                v *= POW2_M1_8;
-            }
-        } else if d < 0 {
-            for _ in 0..(-d) {
-                v *= POW2_P1_8;
-            }
-        }
-        *slot = v as f32;
-    }
-    tab
-}
+#[allow(clippy::excessive_precision)]
+static GAIN_TAB2: [f32; 31] = [
+    3.6680162, 3.36358571, 3.08442163, 2.82842708, 2.59367919, 2.37841415, 2.18101549, 2.0,
+    1.8340081, 1.68179286, 1.54221082, 1.41421354, 1.29683959, 1.18920708, 1.09050775, 1.0,
+    0.917004049, 0.840896428, 0.771105409, 0.707106769, 0.648419797, 0.594603539, 0.545253873, 0.5,
+    0.458502024, 0.420448214, 0.385552704, 0.353553385, 0.324209899, 0.297301769, 0.272626936,
+];
 
-/// Sony ATRAC3 normalized raised-cosine 512-point MDCT synthesis window.
-fn build_mdct_window() -> [f32; 512] {
-    let mut enc = [0.0f64; 256];
-    for (i, slot) in enc.iter_mut().enumerate() {
-        *slot = (sin_f64(((i as f64 + 0.5) / 256.0 - 0.5) * core::f64::consts::PI) + 1.0) * 0.5;
-    }
-    let mut win = [0.0f32; 512];
-    for i in 0..256 {
-        let w = enc[i] / (enc[i] * enc[i] + enc[255 - i] * enc[255 - i]);
-        win[i] = w as f32;
-        win[511 - i] = w as f32;
-    }
-    win
-}
-
-const GAIN_TAB1: [f32; 16] = build_gain_tab1();
+/// First half of the symmetric Sony ATRAC3 normalized raised-cosine 512-point MDCT window.
+/// `win[511 - i] == win[i]` for `i in 0..256`.
+#[allow(clippy::excessive_precision)]
+static MDCT_WINDOW_HALF: [f32; 256] = [
+    9.4125362e-06, 8.47234551e-05, 0.000235401996, 0.000461561605, 0.000763372518, 0.00114106189, 0.00159491366, 0.00212526903,
+    0.00273252674, 0.00341714243, 0.0041796295, 0.00502056023, 0.00594056305, 0.00694032712, 0.00802059844, 0.00918218307,
+    0.0104259457, 0.0117528113, 0.013163765, 0.0146598509, 0.0162421763, 0.0179119054, 0.0196702685, 0.0215185545,
+    0.0234581176, 0.0254903678, 0.0276167858, 0.0298389122, 0.032158345, 0.0345767587, 0.0370958745, 0.0397174954,
+    0.0424434692, 0.0452757254, 0.0482162461, 0.0512670763, 0.054430332, 0.0577081852, 0.0611028746, 0.064616695,
+    0.0682520047, 0.0720112324, 0.0758968443, 0.079911381, 0.0840574428, 0.0883376598, 0.092754744, 0.0973114371,
+    0.102010548, 0.106854908, 0.111847408, 0.116990976, 0.122288562, 0.12774317, 0.133357808, 0.13913551,
+    0.145079345, 0.151192367, 0.157477647, 0.163938269, 0.170577258, 0.177397683, 0.18440254, 0.191594809,
+    0.198977426, 0.206553251, 0.214325085, 0.222295657, 0.230467603, 0.238843441, 0.247425586, 0.256216317,
+    0.265217721, 0.274431765, 0.283860207, 0.293504626, 0.303366333, 0.313446492, 0.323745877, 0.334265083,
+    0.34500435, 0.355963618, 0.367142469, 0.378540128, 0.390155435, 0.401986808, 0.414032251, 0.426289231,
+    0.438754857, 0.451425672, 0.464297712, 0.477366447, 0.490626842, 0.504073262, 0.51769948, 0.531498671,
+    0.545463383, 0.559585571, 0.573856592, 0.588267088, 0.602807105, 0.617466092, 0.632232785, 0.647095382,
+    0.662041485, 0.677058041, 0.692131519, 0.707247794, 0.722392261, 0.737549782, 0.752704859, 0.767841518,
+    0.782943487, 0.797994256, 0.812976897, 0.827874422, 0.842669785, 0.857345581, 0.871884763, 0.886270046,
+    0.900484443, 0.914511085, 0.928333402, 0.941935122, 0.95530045, 0.968413949, 0.981260836, 0.993826687,
+    1.00609803, 1.01806176, 1.02970588, 1.04101896, 1.05199039, 1.06261039, 1.07287049, 1.0827626,
+    1.09227991, 1.10141647, 1.11016726, 1.11852849, 1.12649691, 1.13407052, 1.14124835, 1.14803004,
+    1.15441644, 1.16040921, 1.16601062, 1.171224, 1.17605352, 1.18050385, 1.18458045, 1.18828964,
+    1.19163787, 1.19463265, 1.19728172, 1.19959319, 1.20157599, 1.20323908, 1.20459175, 1.20564377,
+    1.20640492, 1.20688522, 1.20709503, 1.2070446, 1.20674443, 1.20620489, 1.20543647, 1.20444942,
+    1.20325434, 1.2018615, 1.2002809, 1.19852281, 1.1965971, 1.19451344, 1.19228137, 1.18991041,
+    1.18740964, 1.18478787, 1.18205404, 1.17921662, 1.17628372, 1.17326343, 1.17016339, 1.16699123,
+    1.16375411, 1.16045904, 1.15711284, 1.15372193, 1.15029252, 1.14683056, 1.14334202, 1.13983238,
+    1.13630676, 1.1327703, 1.12922788, 1.12568414, 1.12214351, 1.11861014, 1.11508799, 1.11158097,
+    1.10809278, 1.10462677, 1.10118616, 1.09777427, 1.09439385, 1.09104788, 1.08773887, 1.08446932,
+    1.08124173, 1.07805824, 1.07492101, 1.07183194, 1.06879306, 1.06580603, 1.06287265, 1.05999434,
+    1.05717266, 1.05440903, 1.05170465, 1.0490607, 1.04647851, 1.04395902, 1.04150331, 1.03911221,
+    1.03678679, 1.03452766, 1.03233564, 1.03021145, 1.0281558, 1.0261693, 1.02425241, 1.02240586,
+    1.02062988, 1.01892519, 1.01729202, 1.01573086, 1.01424205, 1.01282597, 1.01148283, 1.0102129,
+    1.00901651, 1.00789392, 1.00684536, 1.00587082, 1.00497067, 1.00414503, 1.00339389, 1.00271773,
+    1.00211632, 1.00158989, 1.00113845, 1.00076222, 1.0004611, 1.00023532, 1.00008476, 1.00000942,
+];
 
 #[derive(Debug, Clone, Copy, Default)]
 struct GainInfo {
@@ -210,10 +182,6 @@ pub struct Atrac3Decoder {
     frame_bytes: usize,
     mode: Atrac3Mode,
     joint: bool,
-    huff_books: [HuffmanBook; 7],
-    sf_table: [f32; 64],
-    gain_tab2: [f32; 31],
-    mdct_window: [f32; 512],
     ch_state: [ChannelState; 2],
     // Joint stereo delay state
     weighting_delay: [u8; 6],
@@ -262,10 +230,6 @@ impl Atrac3Decoder {
             frame_bytes,
             mode,
             joint,
-            huff_books: atrac3_huff_books(),
-            sf_table: build_sf_table(),
-            gain_tab2: build_gain_tab2(),
-            mdct_window: build_mdct_window(),
             ch_state: [ChannelState::new(), ChannelState::new()],
             weighting_delay: [0, 7, 0, 7, 0, 7],
             matrix_coeff_prev: [3; 4],
@@ -329,7 +293,7 @@ impl Atrac3Decoder {
                 }
             } else {
                 // VLC: Huffman table 1 yields a pair of mantissas
-                let book = &self.huff_books[0];
+                let book = &ATRAC3_HUFF_BOOKS[0];
                 for i in 0..pairs {
                     let sym = book.decode(br)? as usize;
                     mantissas[2 * i] = MANTISSA_VLC_TAB[2 * sym];
@@ -347,7 +311,7 @@ impl Atrac3Decoder {
             }
         } else {
             // VLC: canonical Huffman table `selector`
-            let book = &self.huff_books[selector - 1];
+            let book = &ATRAC3_HUFF_BOOKS[selector - 1];
             for slot in mantissas.iter_mut().take(num_codes) {
                 let sym = book.decode(br)? as i32 + 1;
                 let mag = sym >> 1;
@@ -420,7 +384,7 @@ impl Atrac3Decoder {
                         let pos = b * 64 + br.read(6)? as usize;
                         let max_coded = FRAME_SAMPLES.saturating_sub(pos);
                         let coded_values = (coded_values_per_component + 1).min(max_coded);
-                        let scale = self.sf_table[sf_index] * INV_MAX_QUANT[quant_step_index];
+                        let scale = SF_TABLE[sf_index] * INV_MAX_QUANT[quant_step_index];
                         if quant_step_index != 0 {
                             self.read_quant_spectral_coeffs(
                                 br,
@@ -472,7 +436,7 @@ impl Atrac3Decoder {
             let last = SUBBAND_TAB[i + 1];
             let size = last - first;
             self.read_quant_spectral_coeffs(br, sel, coding_mode, &mut mantissas, size)?;
-            let scale = self.sf_table[sf_index[i]] * INV_MAX_QUANT[sel];
+            let scale = SF_TABLE[sf_index[i]] * INV_MAX_QUANT[sel];
             for j in 0..size {
                 spectrum[first + j] = mantissas[j] as f32 * scale;
             }
@@ -508,7 +472,7 @@ impl Atrac3Decoder {
                 } else {
                     4
                 };
-                let ginc = self.gain_tab2[(nxt - lv as i32 + 15) as usize];
+                let ginc = GAIN_TAB2[(nxt - lv as i32 + 15) as usize];
                 while p < lastpos && p < 256 {
                     out[p] = (im[p] * gc_scale + prev[p]) * lev;
                     p += 1;
@@ -579,8 +543,9 @@ impl Atrac3Decoder {
                 band_spec.reverse();
             }
             imdct_unwindowed_fast(&band_spec, &mut im_buf, -1.0 / 32768.0);
-            for (im_v, &win_v) in im_buf.iter_mut().zip(self.mdct_window.iter()) {
-                *im_v *= win_v;
+            for (i, &win_v) in MDCT_WINDOW_HALF.iter().enumerate() {
+                im_buf[i] *= win_v;
+                im_buf[511 - i] *= win_v;
             }
             let gc_now = self.ch_state[ch].gc_prev[b];
             let mut prev = self.ch_state[ch].prev_buf[b];
@@ -635,8 +600,8 @@ impl Atrac3Decoder {
         for b in 1..4 {
             for n in 0..8 {
                 let frac = n as f32 * 0.125;
-                su1[b][n] *= w0[0] + frac * (w0[1] - w0[0]);
-                su2[b][n] *= w1[0] + frac * (w1[1] - w1[0]);
+                su1[b][n] *= w0[0] + frac * (w1[0] - w0[0]);
+                su2[b][n] *= w0[1] + frac * (w1[1] - w0[1]);
             }
             for n in 8..256 {
                 su1[b][n] *= w1[0];
@@ -751,7 +716,7 @@ pub fn f32_to_i16(v: f32) -> i16 {
 #[cfg(feature = "alloc")]
 pub fn synth_frame(channels: u16, joint: bool, seed: u32) -> alloc::vec::Vec<u8> {
     use crate::bitreader::BitWriter;
-    let books = atrac3_huff_books();
+    let books = &ATRAC3_HUFF_BOOKS;
     let mut state = seed.wrapping_add(1);
     let mut next_u32 = || {
         state = state.wrapping_mul(1664525).wrapping_add(1013904223);
@@ -846,6 +811,37 @@ mod tests {
         d.reset();
         assert_eq!(d.decode_i16(&frame, &mut i16o).unwrap(), 1024);
         assert_eq!(d.frame_index(), 1);
+    }
+
+    #[test]
+    fn channel_weighting_interpolates_per_channel_across_frames() {
+        let mut d = Atrac3Decoder::new(2, 192).unwrap();
+        // Transition from (flag=0, idx=2) -> (flag=1, idx=5)
+        d.weighting_delay = [0, 2, 1, 5, 0, 7];
+        let w0 = get_channel_weights(2, 0);
+        let w1 = get_channel_weights(5, 1);
+        let mut su1 = [[1.0f32; 256]; 4];
+        let mut su2 = [[1.0f32; 256]; 4];
+        d.channel_weighting(&mut su1, &mut su2);
+        // Band 0 is untouched
+        assert_eq!(su1[0][0], 1.0);
+        assert_eq!(su2[0][0], 1.0);
+        // Bands 1..4 ramp su1 from w0[0]->w1[0] and su2 from w0[1]->w1[1] over n=0..8, then hold w1
+        for b in 1..4 {
+            assert!((su1[b][0] - w0[0]).abs() < 1e-6);
+            assert!((su2[b][0] - w0[1]).abs() < 1e-6);
+            let mid_su1 = 0.5 * (w0[0] + w1[0]);
+            let mid_su2 = 0.5 * (w0[1] + w1[1]);
+            assert!((su1[b][4] - mid_su1).abs() < 1e-6);
+            assert!((su2[b][4] - mid_su2).abs() < 1e-6);
+            assert!((su1[b][8] - w1[0]).abs() < 1e-6);
+            assert!((su2[b][8] - w1[1]).abs() < 1e-6);
+            // Smooth step from sample 7 to sample 8
+            let step1 = (w1[0] - w0[0]) * 0.125;
+            let step2 = (w1[1] - w0[1]) * 0.125;
+            assert!(((su1[b][8] - su1[b][7]) - step1).abs() < 1e-5);
+            assert!(((su2[b][8] - su2[b][7]) - step2).abs() < 1e-5);
+        }
     }
 
     #[cfg(feature = "alloc")]

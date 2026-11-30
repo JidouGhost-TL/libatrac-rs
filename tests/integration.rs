@@ -2,8 +2,7 @@
 //! All fixtures are synthesised in-test (zero copyrighted bytes).
 
 use libatrac::atrac3::synth_frame as synth3;
-use libatrac::atrac9::synth_frame as synth9;
-use libatrac::{At9Config, Atrac3Decoder, Atrac9Decoder, AtracWave, Error};
+use libatrac::{At9Config, Atrac3Decoder, Atrac3PlusDecoder, AtracWave, Error};
 
 fn pad(raw: Vec<u8>, n: usize) -> Vec<u8> {
     let mut f = vec![0u8; n];
@@ -43,37 +42,14 @@ fn atrac3_streaming_reset_and_errors() {
 }
 
 #[test]
-fn atrac9_multichannel_and_superframe() {
-    // 7.1 config: rate 7, ch idx 4 → byte1: 0x70 | (4<<1)=0x78? build via parse-check
+fn at9_config_header_parsing() {
     let cfg = At9Config::parse([0xFE, 0x74, 0x3F, 0xF0]).unwrap();
     assert_eq!(cfg.channel_config.channels(), 2);
-    let frame = synth9(cfg, 5);
-    assert_eq!(frame.len(), 512);
-    let mut d = Atrac9Decoder::new(cfg).unwrap();
-    let mut out = vec![0.0f32; 512];
-    d.decode_f32_planar(&frame, &mut out).unwrap();
-    assert_eq!(
-        d.decode_f32_planar(&[], &mut out),
-        Err(Error::UnexpectedEof)
-    );
-    // truncated superframe
-    let mut sout = vec![0.0f32; 2048];
-    assert_eq!(
-        d.decode_superframe_f32_planar(&frame, &mut sout),
-        Err(Error::UnexpectedEof)
-    );
-}
-
-#[test]
-fn atrac9_config_rejections() {
+    assert_eq!(cfg.frame_bytes(), 512);
     assert!(At9Config::parse([0x00, 0x74, 0x07, 0xF0]).is_err());
     assert!(At9Config::parse([0xFE, 0x74, 0x07, 0xF8]).is_err()); // superframe idx 3
     let mono = At9Config::parse([0xFE, 0x70, 0x3F, 0xF0]).unwrap();
     assert_eq!(mono.channel_config.channels(), 1);
-    let f = synth9(mono, 1);
-    let mut d = Atrac9Decoder::new(mono).unwrap();
-    let mut o = vec![0.0f32; 256];
-    d.decode_f32_planar(&f, &mut o).unwrap();
 }
 
 #[test]
@@ -110,8 +86,7 @@ fn wave_atrac3_parse_and_packets() {
 fn decoders_are_send_sync() {
     fn assert_ss<T: Send + Sync>() {}
     assert_ss::<Atrac3Decoder>();
-    assert_ss::<libatrac::Atrac3PlusDecoder>();
-    assert_ss::<Atrac9Decoder>();
+    assert_ss::<Atrac3PlusDecoder>();
 }
 
 #[test]
