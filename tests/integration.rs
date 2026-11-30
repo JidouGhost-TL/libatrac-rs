@@ -113,3 +113,27 @@ fn decoders_are_send_sync() {
     assert_ss::<libatrac::Atrac3PlusDecoder>();
     assert_ss::<Atrac9Decoder>();
 }
+
+#[test]
+fn atrac3plus_streaming_reset_and_errors() {
+    let mut dec = libatrac::Atrac3PlusDecoder::new(2, 280).unwrap();
+    let mut pkt = vec![0u8; 280];
+    pkt[0] = 0b0110_0000; // start=0, Terminator=11
+    let mut out = vec![0i16; 2 * libatrac::atrac3plus::FRAME_SAMPLES];
+    assert_eq!(
+        dec.decode_i16(&pkt, &mut out).unwrap(),
+        libatrac::atrac3plus::FRAME_SAMPLES
+    );
+    assert_eq!(dec.frame_index(), 1);
+    dec.reset();
+    assert_eq!(dec.frame_index(), 0);
+    assert_eq!(
+        dec.decode_i16(&pkt[..10], &mut out),
+        Err(Error::UnexpectedEof)
+    );
+    let mut small = vec![0i16; 16];
+    assert!(matches!(
+        dec.decode_i16(&pkt, &mut small),
+        Err(Error::OutputTooSmall { .. })
+    ));
+}

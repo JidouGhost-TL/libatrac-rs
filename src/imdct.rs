@@ -187,6 +187,48 @@ pub fn imdct_unwindowed_fast(spectrum: &[f32], out: &mut [f32], scale: f32) {
     }
 }
 
+/// Fast radix-2 FFT-based half-length IMDCT for power-of-2 spectral length `n`
+/// (`n` in `8..=256`, `out.len() == n`).
+///
+/// Computes the middle `n` samples (`full[n/2 .. 3n/2]`) of
+/// [`imdct_unwindowed_fast`] without redundant unfolding.
+pub fn imdct_half_fast(spectrum: &[f32], out: &mut [f32], scale: f32) {
+    let n = spectrum.len();
+    assert!((8..=256).contains(&n) && n.is_power_of_two());
+    assert_eq!(out.len(), n);
+
+    let n2 = n / 2;
+    let mut re = [0.0f32; 128];
+    let mut im = [0.0f32; 128];
+
+    let angle_base = PI_F64 / (n as f64);
+    for k in 0..n2 {
+        let xr = spectrum[2 * k] as f64;
+        let xi = spectrum[n - 1 - 2 * k] as f64;
+        let ang = angle_base * (k as f64 + 0.125);
+        let c = cos_f64(ang);
+        let s = sin_f64(ang);
+        re[k] = (xr * c + xi * s) as f32;
+        im[k] = (xi * c - xr * s) as f32;
+    }
+
+    fft_radix2(&mut re[..n2], &mut im[..n2]);
+
+    let sc = scale as f64;
+    for m in 0..n2 {
+        let ang = angle_base * (m as f64 + 0.125);
+        let c = cos_f64(ang);
+        let s = sin_f64(ang);
+        let zr = re[m] as f64;
+        let zi = im[m] as f64;
+        let d_even = ((zr * c + zi * s) * sc) as f32;
+        let d_odd = -((zi * c - zr * s) * sc) as f32;
+        // out[i] = -dct4[n - 1 - i]
+        out[n - 1 - 2 * m] = -d_even;
+        out[2 * m] = -d_odd;
+    }
+}
+
 /// Sine window of length `2n`: `w[i] = sin(π (i + 0.5) / (2N))`.
 pub fn sine_window(n: usize, out: &mut [f32]) {
     let two_n = 2 * n;
@@ -372,5 +414,24 @@ mod tests {
         imdct_full(&spec, &mut out);
         let e: f32 = out.iter().map(|v| v * v).sum();
         assert!(e > 0.01, "impulse energy {e}");
+    }
+
+    #[test]
+    fn half_imdct_matches_full_middle() {
+        for &n in &[16usize, 64, 128] {
+            let mut spec = [0.0f32; 128];
+            for (k, v) in spec.iter_mut().enumerate().take(n) {
+                *v = ((k as f32) * 0.41 - 1.3) * 0.25;
+            }
+            let mut full = [0.0f32; 256];
+            let mut half = [0.0f32; 128];
+            let sc = -32.0 / 32768.0;
+            imdct_unwindowed_fast(&spec[..n], &mut full[..2 * n], sc);
+            imdct_half_fast(&spec[..n], &mut half[..n], sc);
+            for i in 0..n {
+                let err = (half[i] - full[n / 2 + i]).abs();
+                assert!(err < 1e-6, "n={n} i={i} err={err}");
+            }
+        }
     }
 }

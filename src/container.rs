@@ -1,11 +1,10 @@
 //! RIFF/WAVE container parsing for ATRAC3 (`0x0270`), ATRAC3+ and ATRAC9
 //! (`0xFFFE` WAVEFORMATEXTENSIBLE), with zero-allocation views for `fact`,
-//! `smpl` loop points and the ATRAC9 config word.
+//! `smpl` loop points, [`AtsConfig`], and the ATRAC9 config word.
 //!
-//! ATRAC3+ note: this crate parses ATRAC3+ headers, the big-endian
-//! [`AtsConfig`] word and frame boundaries. Full 16-band ATRAC3+
-//! channel-unit sample decoding is intentionally out of scope; use
-//! [`crate::Atrac3Decoder`] / [`crate::Atrac9Decoder`] for sample output.
+//! Use [`crate::Atrac3Decoder`], [`crate::Atrac3PlusDecoder`], or
+//! [`crate::Atrac9Decoder`] to decode the packet stream returned by
+//! [`AtracWave::packets`].
 
 use crate::atrac9::At9Config;
 use crate::{Error, Result};

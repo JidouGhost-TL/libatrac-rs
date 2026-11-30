@@ -1,20 +1,20 @@
 //! Pure-Rust Sony ATRAC family audio decoder (clean-room implementation).
 //!
-//! `libatrac` decodes Sony ATRAC3 and ATRAC9 compressed audio and parses the
-//! RIFF/WAVE containers that carry ATRAC3 (`0x0270`), ATRAC3+ and ATRAC9
-//! (`0xFFFE` WAVEFORMATEXTENSIBLE). ATRAC3+ container/header parsing is
-//! included; its 16-band channel-unit sample decoding is documented as
-//! header-only (see [`container`]).
+//! `libatrac` decodes Sony ATRAC3, ATRAC3+ (16-band, 2048 samples/frame), and
+//! ATRAC9 compressed audio and parses the RIFF/WAVE containers that carry
+//! ATRAC3 (`0x0270`), ATRAC3+, and ATRAC9 (`0xFFFE` WAVEFORMATEXTENSIBLE).
 //!
 //! The crate has zero external dependencies, forbids unsafe code, and
-//! supports `no_std` with `alloc`.
+//! supports bare `no_std` as well as `no_std + alloc` and `std`.
 //!
 //! # Quick start
 //! ```no_run
-//! use libatrac::{Atrac3Decoder, Atrac9Decoder, At9Config};
+//! use libatrac::{Atrac3Decoder, Atrac3PlusDecoder, Atrac9Decoder, At9Config};
 //! let mut d3 = Atrac3Decoder::new(2, 384).unwrap();
 //! let mut pcm = [0i16; 2048];
 //! // d3.decode_i16(frame, &mut pcm).unwrap();
+//! let mut d3p = Atrac3PlusDecoder::new(2, 280).unwrap();
+//! let _ = &mut d3p;
 //! let cfg = At9Config::parse([0xFE, 0x74, 0x07, 0xF0]).unwrap();
 //! let mut d9 = Atrac9Decoder::new(cfg).unwrap();
 //! let _ = &mut d9;
@@ -29,6 +29,8 @@ extern crate alloc;
 
 pub mod atrac3;
 pub mod atrac3plus;
+mod atrac3plus_dsp;
+mod atrac3plus_tables;
 pub mod atrac9;
 pub mod bitreader;
 pub mod container;
