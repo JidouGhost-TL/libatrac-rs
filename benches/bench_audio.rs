@@ -5,10 +5,106 @@
 use std::hint::black_box;
 use std::time::Instant;
 
-use libatrac::atrac3::synth_frame as synth3;
-use libatrac::bitreader::BitWriter;
-use libatrac::qmf::SonyQmf4Band;
 use libatrac::{Atrac3Decoder, Atrac3PlusDecoder};
+
+#[derive(Default)]
+struct BitWriter {
+    bytes: Vec<u8>,
+    cur: u32,
+    nbits: u32,
+}
+
+impl BitWriter {
+    fn new() -> Self {
+        Self::default()
+    }
+    fn write(&mut self, v: u32, n: u32) {
+        for i in (0..n).rev() {
+            let bit = (v >> i) & 1;
+            self.cur = (self.cur << 1) | bit;
+            self.nbits += 1;
+            if self.nbits == 8 {
+                self.bytes.push(self.cur as u8);
+                self.cur = 0;
+                self.nbits = 0;
+            }
+        }
+    }
+    fn finish(mut self) -> Vec<u8> {
+        if self.nbits > 0 {
+            self.bytes.push((self.cur << (8 - self.nbits)) as u8);
+        }
+        self.bytes
+    }
+}
+
+/// Synthesise a valid clean-room Sony ATRAC3 frame (LP2 or LP4 joint stereo).
+fn synth_atrac3_frame(channels: u16, joint: bool, seed: u32) -> Vec<u8> {
+    // Canonical codes for ATRAC3 Huffman book 2 (lengths [1, 3, 3, 3, 3])
+    const BOOK2: [(u32, u32); 5] = [(0, 1), (0b100, 3), (0b101, 3), (0b110, 3), (0b111, 3)];
+    let mut state = seed.wrapping_add(1);
+    let mut next_u32 = || {
+        state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+        state >> 24
+    };
+    let mut build_su = |is_su2: bool| -> Vec<u8> {
+        let mut w = BitWriter::new();
+        if is_su2 {
+            w.write(0, 1);
+            w.write(7, 3);
+            for _ in 0..4 {
+                w.write(3, 2);
+            }
+            w.write(3, 2);
+        } else {
+            w.write(0x28, 6);
+        }
+        w.write(0, 2); // 1 active QMF band
+        w.write(0, 3); // 0 gain control points
+        w.write(0, 5); // 0 tonal components
+        w.write(3, 5); // 4 coding units
+        w.write(0, 1); // VLC mode
+        w.write(2, 3);
+        w.write(2, 3);
+        w.write(0, 3);
+        w.write(0, 3);
+        w.write(24, 6);
+        w.write(20, 6);
+        for _ in 0..16 {
+            let (code, len) = BOOK2[(next_u32() % 5) as usize];
+            w.write(code, len);
+        }
+        w.finish()
+    };
+
+    if joint {
+        let mut frame = vec![0u8; 192];
+        let su1 = build_su(false);
+        let su2 = build_su(true);
+        let n1 = su1.len().min(96);
+        frame[..n1].copy_from_slice(&su1[..n1]);
+        let n2 = su2.len().min(96);
+        for i in 0..n2 {
+            frame[191 - i] = su2[i];
+        }
+        frame
+    } else if channels == 2 {
+        let mut frame = vec![0u8; 384];
+        let su1 = build_su(false);
+        let su2 = build_su(false);
+        let n1 = su1.len().min(192);
+        let n2 = su2.len().min(192);
+        frame[..n1].copy_from_slice(&su1[..n1]);
+        frame[192..192 + n2].copy_from_slice(&su2[..n2]);
+        frame
+    } else {
+        let mut frame = vec![0u8; 192];
+        let su1 = build_su(false);
+        let n1 = su1.len().min(192);
+        frame[..n1].copy_from_slice(&su1[..n1]);
+        frame
+    }
+}
 
 fn bench<F: FnMut()>(name: &str, samples_per_iter: usize, channels: usize, secs: f64, mut f: F) {
     let t0 = Instant::now();
@@ -113,9 +209,7 @@ fn synth_atrac3plus_stereo_frame(frame_bytes: usize) -> Vec<u8> {
 
 fn main() {
     // ATRAC3 LP2 stereo (384 bytes/frame -> 1024 samples/ch)
-    let raw_lp2 = synth3(2, false, 1);
-    let mut frame_lp2 = vec![0u8; 384];
-    frame_lp2[..raw_lp2.len().min(384)].copy_from_slice(&raw_lp2[..raw_lp2.len().min(384)]);
+    let frame_lp2 = synth_atrac3_frame(2, false, 1);
     let mut d3_lp2 = Atrac3Decoder::new(2, 384).unwrap();
     let mut out3 = vec![0.0f32; 2048];
     bench("atrac3 lp2 decode_f32_planar", 2048, 2, 1.5, || {
@@ -131,9 +225,7 @@ fn main() {
     });
 
     // ATRAC3 LP4 joint stereo (192 bytes/frame -> 1024 samples/ch)
-    let raw_lp4 = synth3(2, true, 7);
-    let mut frame_lp4 = vec![0u8; 192];
-    frame_lp4[..raw_lp4.len().min(192)].copy_from_slice(&raw_lp4[..raw_lp4.len().min(192)]);
+    let frame_lp4 = synth_atrac3_frame(2, true, 7);
     let mut d3_lp4 = Atrac3Decoder::new(2, 192).unwrap();
     bench("atrac3 lp4 joint decode_i16", 2048, 2, 1.5, || {
         d3_lp4
@@ -153,13 +245,5 @@ fn main() {
     bench("atrac3+ stereo decode_i16", 4096, 2, 1.5, || {
         d3p.decode_i16(black_box(&frame_3p), black_box(&mut o16_3p))
             .unwrap();
-    });
-
-    // Sony 4-band QMF synthesis filterbank
-    let bands = [[0.5f32; 256]; 4];
-    let mut pcm = [0.0f32; 1024];
-    let mut qmf = SonyQmf4Band::new();
-    bench("sony_qmf_4band synthesize", 1024, 1, 1.0, || {
-        qmf.synthesize(black_box(&bands), black_box(&mut pcm));
     });
 }

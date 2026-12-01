@@ -712,9 +712,9 @@ pub fn f32_to_i16(v: f32) -> i16 {
     }
 }
 
-/// Synthesise a valid Sony ATRAC3 frame (test/benchmark helper, clean-room).
-#[cfg(feature = "alloc")]
-pub fn synth_frame(channels: u16, joint: bool, seed: u32) -> alloc::vec::Vec<u8> {
+/// Synthesise a valid Sony ATRAC3 frame (test helper, clean-room).
+#[cfg(all(test, feature = "alloc"))]
+pub(crate) fn synth_frame(channels: u16, joint: bool, seed: u32) -> alloc::vec::Vec<u8> {
     use crate::bitreader::BitWriter;
     let books = &ATRAC3_HUFF_BOOKS;
     let mut state = seed.wrapping_add(1);

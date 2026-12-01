@@ -14,11 +14,11 @@ pub mod atrac3;
 pub mod atrac3plus;
 mod atrac3plus_dsp;
 mod atrac3plus_tables;
-pub mod bitreader;
+pub(crate) mod bitreader;
 pub mod container;
-pub mod huffman;
-pub mod imdct;
-pub mod qmf;
+pub(crate) mod huffman;
+pub(crate) mod imdct;
+pub(crate) mod qmf;
 
 pub use atrac3::{Atrac3Decoder, Atrac3Mode};
 pub use atrac3plus::{Atrac3PlusDecoder, Atrac3PlusFrameHeader, ChannelUnitType};

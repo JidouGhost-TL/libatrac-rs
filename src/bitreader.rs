@@ -18,17 +18,9 @@ impl<'a> BitReader<'a> {
     pub fn len_bits(&self) -> usize {
         self.data.len() * 8
     }
-    /// Bits consumed so far.
-    pub fn position(&self) -> usize {
-        self.bit_pos
-    }
     /// Bits remaining.
     pub fn remaining(&self) -> usize {
         self.len_bits().saturating_sub(self.bit_pos)
-    }
-    /// Whether the reader is at the start.
-    pub fn is_empty(&self) -> bool {
-        self.remaining() == 0
     }
     /// Read `n` (0..=32) bits as an unsigned value.
     pub fn read(&mut self, n: u32) -> Result<u32> {
@@ -69,27 +61,10 @@ impl<'a> BitReader<'a> {
         let shift = 32 - n;
         Ok((v << shift) >> shift)
     }
-    /// Peek `n` bits without consuming.
-    pub fn peek(&self, n: u32) -> Result<u32> {
-        let mut c = self.clone();
-        c.read(n)
-    }
-    /// Skip `n` bits.
-    pub fn skip(&mut self, n: usize) -> Result<()> {
-        if self.remaining() < n {
-            return Err(Error::UnexpectedEof);
-        }
-        self.bit_pos += n;
-        Ok(())
-    }
-    /// Align to the next byte boundary.
-    pub fn align_byte(&mut self) {
-        self.bit_pos = (self.bit_pos + 7) / 8 * 8;
-    }
 }
 
 /// MSB-first bit writer (used by tests to synthesise frames).
-#[cfg(feature = "alloc")]
+#[cfg(all(test, feature = "alloc"))]
 #[derive(Debug, Default)]
 pub struct BitWriter {
     /// Accumulated bytes.
@@ -98,7 +73,7 @@ pub struct BitWriter {
     nbits: u32,
 }
 
-#[cfg(feature = "alloc")]
+#[cfg(all(test, feature = "alloc"))]
 impl BitWriter {
     /// Create an empty writer.
     pub fn new() -> Self {

@@ -379,6 +379,7 @@ pub(crate) fn power_compensation(
         let p0 = QU_TO_SPEC_POS[qu] as usize;
         let p1 = QU_TO_SPEC_POS[qu + 1] as usize;
         let nsp = p1 - p0;
+        // Per ATRAC3+ power-compensation spec, each QU adds noise starting from `pwcsp[0..nsp]`.
         for k in 0..nsp {
             sp[p0 + k] += pwcsp[k] * qu_lev;
         }
@@ -558,8 +559,6 @@ pub(crate) fn ipqf_synthesize(
     input: &[f32; FRAME_SAMPLES],
     out: &mut [f32],
 ) {
-    out[..FRAME_SAMPLES].fill(0.0);
-
     let mut idct_in = [0.0f32; SUBBANDS];
     let mut idct_out = [0.0f32; SUBBANDS];
     let scale = -32.0f32 / 32768.0f32;
@@ -579,18 +578,72 @@ pub(crate) fn ipqf_synthesize(
         let mut pos_now = hist.pos;
         let mut pos_next = (pos_now + 1) % 24;
 
-        let base = s * SUBBANDS;
+        let mut acc = [0.0f32; SUBBANDS];
         for t in 0..PQF_FIR_LEN {
+            let b1 = &hist.buf1[pos_now];
+            let b2 = &hist.buf2[pos_next];
+            let c1 = &IPQF_COEFFS1[t];
+            let c2 = &IPQF_COEFFS2[t];
             for i in 0..8 {
-                out[base + i] += hist.buf1[pos_now][i] * IPQF_COEFFS1[t][i]
-                    + hist.buf2[pos_next][i] * IPQF_COEFFS2[t][i];
-                out[base + i + 8] += hist.buf1[pos_now][7 - i] * IPQF_COEFFS1[t][i + 8]
-                    + hist.buf2[pos_next][7 - i] * IPQF_COEFFS2[t][i + 8];
+                acc[i] += b1[i] * c1[i] + b2[i] * c2[i];
+                acc[i + 8] += b1[7 - i] * c1[i + 8] + b2[7 - i] * c2[i + 8];
             }
             pos_now = (pos_next + 1) % 24;
             pos_next = (pos_now + 1) % 24;
         }
 
+        let base = s * SUBBANDS;
+        out[base..base + SUBBANDS].copy_from_slice(&acc);
+
         hist.pos = (hist.pos + 23) % 24;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn power_compensation_multi_qu_subbands_0_to_5() {
+        let mut ctx = ChannelUnitState::new();
+        ctx.is_stereo = false;
+        ctx.channels[0].power_levs = [0; 5]; // maximum power compensation (enabled)
+
+        let qu_end = SUBBAND_TO_QU[6] as usize;
+        for qu in 0..qu_end {
+            ctx.channels[0].qu_wordlen[qu] = 1;
+            ctx.channels[0].qu_sf_idx[qu] = 30;
+        }
+
+        let rng_index = 17usize;
+        let mut sp = [0.0f32; FRAME_SAMPLES];
+        for sb in 0..6 {
+            power_compensation(&ctx, 0, &mut sp, rng_index, sb);
+        }
+
+        let grp_lev = PWC_LEVS[0];
+        let qu_lev = SF_TAB[30] * MANT_TAB[1] / 2.0 * grp_lev;
+
+        for sb in 0..6 {
+            let start_qu = SUBBAND_TO_QU[sb] as usize + usize::from(sb == 0) * 2;
+            let end_qu = SUBBAND_TO_QU[sb + 1] as usize;
+            assert!(
+                end_qu - start_qu >= 2,
+                "subband {sb} should exercise multiple QUs"
+            );
+
+            for qu in start_qu..end_qu {
+                let p0 = QU_TO_SPEC_POS[qu] as usize;
+                let p1 = QU_TO_SPEC_POS[qu + 1] as usize;
+                for k in 0..(p1 - p0) {
+                    let expected = NOISE_TAB[(rng_index + k) & 0x3FF] * qu_lev;
+                    assert!(
+                        (sp[p0 + k] - expected).abs() < 1e-7,
+                        "sb={sb} qu={qu} k={k}: got {}, expected {expected}",
+                        sp[p0 + k]
+                    );
+                }
+            }
+        }
     }
 }

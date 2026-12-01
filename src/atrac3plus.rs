@@ -1520,6 +1520,7 @@ fn decode_channel_unit(
     let cur = ctx.cur_idx;
     let n_sb = ctx.num_subbands;
     for ch in 0..num_channels {
+        ctx.channels[ch].wnd_shape_hist[cur].fill(0);
         read_subband_flags(br, &mut ctx.channels[ch].wnd_shape_hist[cur], n_sb)?;
     }
 
@@ -1954,5 +1955,75 @@ mod tests {
         let mut br = BitReader::new(&buf);
         let err = decode_channel_code_tab(&mut br, &mut ctx, 0).unwrap_err();
         assert!(matches!(err, Error::InvalidBitstream(_)));
+    }
+
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn wnd_shape_hist_clears_tail_when_num_subbands_shrinks() {
+        use crate::bitreader::BitWriter;
+
+        let build_mono_unit = |nqu: u32, wnd_all_ones: bool| -> alloc::vec::Vec<u8> {
+            let mut w = BitWriter::new();
+            w.write(nqu - 1, 5); // num_quant_units
+            w.write(0, 1); // mute = 0
+            // Wordlen: mode 0, all zeros -> used_quant_units = 0
+            // (decode_scale_factors, decode_code_table_indexes, decode_spectrum consume 0 bits)
+            w.write(0, 2);
+            for _ in 0..nqu {
+                w.write(0, 3);
+            }
+            // Window shape: present = wnd_all_ones, explicit = 0 (fill all n_sb with 1s)
+            if wnd_all_ones {
+                w.write(1, 1);
+                w.write(0, 1);
+            } else {
+                w.write(0, 1);
+            }
+            // Gain control: present = 0
+            w.write(0, 1);
+            // Tones: present = 0
+            w.write(0, 1);
+            // Global noise: present = 0
+            w.write(0, 1);
+            w.finish()
+        };
+
+        let mut ctx = ChannelUnitState::new();
+
+        // Frame 0 (cur_idx = 0): 16 subbands (nqu = 32), all wnd_shape = 1
+        let f0 = build_mono_unit(32, true);
+        let mut br0 = BitReader::new(&f0);
+        decode_channel_unit(&mut br0, &mut ctx, 1).unwrap();
+        assert_eq!(ctx.num_subbands, 16);
+        assert_eq!(ctx.channels[0].wnd_shape_hist[0], [1u8; SUBBANDS]);
+        ctx.swap_history(); // cur_idx -> 1
+
+        // Frame 1 (cur_idx = 1): 16 subbands (nqu = 32), all wnd_shape = 0
+        let f1 = build_mono_unit(32, false);
+        let mut br1 = BitReader::new(&f1);
+        decode_channel_unit(&mut br1, &mut ctx, 1).unwrap();
+        assert_eq!(ctx.num_subbands, 16);
+        assert_eq!(ctx.channels[0].wnd_shape_hist[1], [0u8; SUBBANDS]);
+        ctx.swap_history(); // cur_idx -> 0 (slot 0 previously had all 1s!)
+
+        // Frame 2 (cur_idx = 0): shrinks to 1 subband (nqu = 1), wnd_shape = 0
+        // Tail [1..SUBBANDS] in slot 0 MUST be cleared rather than retaining stale 1s from Frame 0.
+        let f2 = build_mono_unit(1, false);
+        let mut br2 = BitReader::new(&f2);
+        decode_channel_unit(&mut br2, &mut ctx, 1).unwrap();
+        assert_eq!(ctx.num_subbands, 1);
+        assert_eq!(ctx.channels[0].wnd_shape_hist[0], [0u8; SUBBANDS]);
+        ctx.swap_history(); // cur_idx -> 1, prev_idx -> 0
+
+        // Frame 3 (cur_idx = 1): expands back to 16 subbands (nqu = 32), wnd_shape = 0
+        // prev_idx (slot 0) must still be all zeros across all 16 subbands.
+        let f3 = build_mono_unit(32, false);
+        let mut br3 = BitReader::new(&f3);
+        decode_channel_unit(&mut br3, &mut ctx, 1).unwrap();
+        assert_eq!(ctx.num_subbands, 16);
+        assert_eq!(
+            ctx.channels[0].wnd_shape_hist[ctx.prev_idx()],
+            [0u8; SUBBANDS]
+        );
     }
 }

@@ -97,10 +97,11 @@ impl At9ChannelConfig {
 /// standard 12/24/48 kHz sampling-rate indices (`1`, `4`, `7`) and 1- or
 /// 4-frame superframe indices (`0`, `2`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct At9Config {
     /// Raw config bytes.
     pub raw: [u8; 4],
-    /// Sampling-rate index (`1`, `4`, or `7`).
+    /// 4-bit sampling-rate index (`bits 23..=20`, currently supporting `1`, `4`, or `7`).
     pub sampling_rate_index: u8,
     /// Sample rate in Hz (`12000`, `24000`, or `48000`).
     pub sample_rate: u32,
@@ -116,8 +117,8 @@ pub struct At9Config {
     pub super_frame_index: u8,
     /// Frames per superframe (`1` or `4`).
     pub frames_in_superframe: u8,
-    /// Reserved bits `(b23, b16, low3)`.
-    pub reserved: (u8, u8, u8),
+    /// Reserved bits `(b16, low3)`.
+    pub reserved: (u8, u8),
 }
 
 impl At9Config {
@@ -131,7 +132,7 @@ impl At9Config {
                 value: id as u64,
             });
         }
-        let sampling_rate_index = ((v >> 20) & 0x7) as u8;
+        let sampling_rate_index = ((v >> 20) & 0xF) as u8;
         let channel_config_index = ((v >> 17) & 0x7) as u8;
         let frame_length_index = ((v >> 5) & 0x7FF) as u16;
         let super_frame_index = ((v >> 3) & 0x3) as u8;
@@ -160,11 +161,7 @@ impl At9Config {
             frame_length_index,
             super_frame_index,
             frames_in_superframe,
-            reserved: (
-                ((v >> 23) & 1) as u8,
-                ((v >> 16) & 1) as u8,
-                (v & 0x7) as u8,
-            ),
+            reserved: (((v >> 16) & 1) as u8, (v & 0x7) as u8),
         })
     }
 
@@ -294,17 +291,24 @@ impl<'a> AtracWave<'a> {
         if buf.len() < 12 || &buf[0..4] != b"RIFF" || &buf[8..12] != b"WAVE" {
             return Err(Error::BadMagic);
         }
+        let riff_size = u32le(buf, 4) as usize;
+        if riff_size < 4 {
+            return Err(Error::Malformed("RIFF payload size too small"));
+        }
+        let riff_end = 8usize
+            .checked_add(riff_size)
+            .map_or(buf.len(), |end| end.min(buf.len()));
         let mut fmt: Option<&'a [u8]> = None;
         let mut data: Option<&'a [u8]> = None;
         let mut fact_raw: Option<&'a [u8]> = None;
         let mut smpl: Option<&'a [u8]> = None;
         let mut pos = 12usize;
-        while pos + 8 <= buf.len() {
+        while pos + 8 <= riff_end {
             let id = &buf[pos..pos + 4];
             let len = u32le(buf, pos + 4) as usize;
             let body = pos + 8;
             let end = body.checked_add(len).ok_or(Error::UnexpectedEof)?;
-            if end > buf.len() {
+            if end > riff_end {
                 return Err(Error::UnexpectedEof);
             }
             let chunk = &buf[body..end];
@@ -487,10 +491,14 @@ impl<'a> AtracWave<'a> {
     pub fn packets(&self) -> impl ExactSizeIterator<Item = &'a [u8]> + '_ {
         self.data.chunks_exact(self.block_align as usize)
     }
-    /// Number of `smpl` loops.
+    /// Number of `smpl` loops (capped to complete 24-byte loop records present).
     pub fn loop_count(&self) -> usize {
         match self.smpl {
-            Some(s) if s.len() >= 36 => u32le(s, 28) as usize,
+            Some(s) if s.len() >= 36 => {
+                let declared = u32le(s, 28) as usize;
+                let max_available = s.len().saturating_sub(36) / 24;
+                declared.min(max_available)
+            }
             _ => 0,
         }
     }
@@ -586,9 +594,48 @@ mod tests {
         assert_eq!(c.superframe_bytes(), 256);
         assert_eq!(c.superframe_samples(), 1024);
         assert!(At9Config::parse([0xFE, 0x04, 0x07, 0xF0]).is_err());
+        assert!(At9Config::parse([0xFE, 0xF4, 0x07, 0xF0]).is_err()); // bit 23 set -> sr_idx=15
         assert!(At9Config::parse([0xFF, 0x74, 0x07, 0xF0]).is_err());
         assert!(At9Config::parse([0xFE, 0x74, 0x07, 0xF8]).is_err());
         assert_eq!(At9ChannelConfig::Ch7_1.channels(), 8);
         assert_eq!(At9ChannelConfig::Ch5_1.block_widths(), &[2, 1, 1, 2]);
+    }
+
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn riff_size_bounds_and_smpl_loop_count_cap() {
+        // Trailing garbage after declared RIFF size must be ignored
+        let mut with_trailing = build_at9();
+        with_trailing.extend_from_slice(b"data\xFF\xFF\xFF\x7Fgarbage");
+        let w = AtracWave::parse(&with_trailing).unwrap();
+        assert_eq!(w.packet_count(), 2);
+
+        // RIFF payload size < 4 must be rejected
+        let mut bad_riff = build_at9();
+        bad_riff[4..8].copy_from_slice(&3u32.to_le_bytes());
+        assert!(matches!(
+            AtracWave::parse(&bad_riff),
+            Err(Error::Malformed(_))
+        ));
+
+        // smpl chunk declaring u32::MAX loops with only 1 loop record present -> capped to 1
+        let mut smpl_body = alloc::vec![0u8; 36 + 24];
+        smpl_body[28..32].copy_from_slice(&u32::MAX.to_le_bytes());
+        smpl_body[36 + 8..36 + 12].copy_from_slice(&123u32.to_le_bytes()); // start
+        smpl_body[36 + 12..36 + 16].copy_from_slice(&456u32.to_le_bytes()); // end
+
+        let mut wav = build_at9();
+        wav.extend_from_slice(b"smpl");
+        wav.extend_from_slice(&(smpl_body.len() as u32).to_le_bytes());
+        wav.extend_from_slice(&smpl_body);
+        let new_riff_size = (wav.len() - 8) as u32;
+        wav[4..8].copy_from_slice(&new_riff_size.to_le_bytes());
+
+        let w = AtracWave::parse(&wav).unwrap();
+        assert_eq!(w.loop_count(), 1);
+        let lp = w.loop_at(0).unwrap();
+        assert_eq!(lp.start, 123);
+        assert_eq!(lp.end, 456);
+        assert!(w.loop_at(1).is_none());
     }
 }

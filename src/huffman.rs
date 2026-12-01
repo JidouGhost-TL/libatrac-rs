@@ -9,7 +9,7 @@ use crate::{Error, Result};
 /// A canonical Huffman codebook defined by per-symbol code lengths (max 16 bits).
 #[derive(Debug, Clone)]
 pub struct HuffmanBook {
-    #[cfg(feature = "alloc")]
+    #[cfg(all(test, feature = "alloc"))]
     lengths: &'static [u8],
     first_code: [u32; 17],
     count: [u16; 17],
@@ -66,7 +66,7 @@ impl HuffmanBook {
             len += 1;
         }
         Self {
-            #[cfg(feature = "alloc")]
+            #[cfg(all(test, feature = "alloc"))]
             lengths,
             first_code,
             count,
@@ -78,6 +78,7 @@ impl HuffmanBook {
 
     /// Build a canonical Huffman book from code lengths (`0` = symbol unused).
     /// Validates the Kraft inequality and supports up to 128 symbols.
+    #[cfg(test)]
     pub fn new(lengths: &'static [u8]) -> Result<Self> {
         if lengths.len() > 128 {
             return Err(Error::InvalidBitstream("huffman symbol count > 128"));
@@ -118,7 +119,7 @@ impl HuffmanBook {
             code <<= 1;
         }
         Ok(Self {
-            #[cfg(feature = "alloc")]
+            #[cfg(all(test, feature = "alloc"))]
             lengths,
             first_code,
             count,
@@ -147,7 +148,7 @@ impl HuffmanBook {
     }
 
     /// Encode helper for tests: write canonical code for `sym`.
-    #[cfg(feature = "alloc")]
+    #[cfg(all(test, feature = "alloc"))]
     pub fn encode(&self, w: &mut crate::bitreader::BitWriter, sym: u16) -> Result<()> {
         let len = *self
             .lengths
@@ -193,6 +194,7 @@ pub static ATRAC3_HUFF_BITS_7: &[u8] = &[
 ];
 
 /// Build the Sony ATRAC3 spectral Huffman codebook for `selector` (`1..=7`).
+#[cfg(all(test, feature = "alloc"))]
 pub fn atrac3_huff_book(selector: usize) -> Result<HuffmanBook> {
     let bits = match selector {
         1 => ATRAC3_HUFF_BITS_1,
@@ -222,11 +224,6 @@ pub static ATRAC3_HUFF_BOOKS: [HuffmanBook; 7] = [
     HuffmanBook::from_static_lengths(ATRAC3_HUFF_BITS_6),
     HuffmanBook::from_static_lengths(ATRAC3_HUFF_BITS_7),
 ];
-
-/// All 7 Sony ATRAC3 spectral Huffman codebooks (index `selector - 1`).
-pub fn atrac3_huff_books() -> [HuffmanBook; 7] {
-    ATRAC3_HUFF_BOOKS.clone()
-}
 
 #[cfg(test)]
 mod tests {
