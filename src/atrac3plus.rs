@@ -589,19 +589,16 @@ fn decode_channel_code_tab(
             }
         }
         3 => {
-            if ch_num == 0 {
-                return Err(Error::InvalidBitstream(
-                    "atrac3+ invalid code table mode 3 on ch 0",
-                ));
-            }
-            let vlc = if full { &CT_VLCS[3] } else { &CT_VLCS[0] };
-            let n = read_num_ct_values(br, used)?;
-            for i in 0..n {
-                if ctx.channels[ch_num].qu_wordlen[i] != 0 {
-                    ctx.channels[ch_num].qu_tab_idx[i] =
-                        ref_tab[i].wrapping_add(vlc.decode(br)?) & mask;
-                } else if ref_wl[i] != 0 {
-                    ctx.channels[ch_num].qu_tab_idx[i] = br.read(1)? as u8;
+            if ch_num != 0 {
+                let vlc = if full { &CT_VLCS[3] } else { &CT_VLCS[0] };
+                let n = read_num_ct_values(br, used)?;
+                for i in 0..n {
+                    if ctx.channels[ch_num].qu_wordlen[i] != 0 {
+                        ctx.channels[ch_num].qu_tab_idx[i] =
+                            ref_tab[i].wrapping_add(vlc.decode(br)?) & mask;
+                    } else if ref_wl[i] != 0 {
+                        ctx.channels[ch_num].qu_tab_idx[i] = br.read(1)? as u8;
+                    }
                 }
             }
         }
@@ -1946,15 +1943,87 @@ mod tests {
     }
 
     #[test]
-    fn reject_code_table_mode_3_on_ch0() {
+    fn code_table_mode_3_on_ch0_is_noop() {
         let mut ctx = ChannelUnitState::new();
         ctx.used_quant_units = 4;
         ctx.channels[0].qu_wordlen[0] = 2;
-        // table_type = 0 (1 bit), mode = 3 (0b11, 2 bits)
-        let buf = [0b0110_0000u8; 4];
+        ctx.channels[0].qu_tab_idx = [0; 32];
+        // table_type = 1 (1 bit), mode = 3 (0b11, 2 bits), followed by sentinel bits 0b10101
+        let buf = [0b1111_0101u8, 0xAA];
         let mut br = BitReader::new(&buf);
-        let err = decode_channel_code_tab(&mut br, &mut ctx, 0).unwrap_err();
-        assert!(matches!(err, Error::InvalidBitstream(_)));
+        decode_channel_code_tab(&mut br, &mut ctx, 0).unwrap();
+        assert_eq!(ctx.channels[0].table_type, 1);
+        assert_eq!(ctx.channels[0].qu_tab_idx, [0; 32]);
+        // Only table_type (1 bit) + mode (2 bits) = 3 bits should be consumed.
+        assert_eq!(br.remaining(), 16 - 3);
+        assert_eq!(br.read(5).unwrap(), 0b10101);
+    }
+
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn synth_stereo_ch0_code_table_mode_3() {
+        use crate::bitreader::BitWriter;
+        let mut w = BitWriter::new();
+        w.write(0, 1); // start_bit = 0
+        w.write(1, 2); // Stereo
+        w.write(0, 5); // nqu = 1 (16 spectral lines in subband 0)
+        w.write(0, 1); // mute = 0
+        // WL ch 0: mode 0, wl[0] = 0 (silent primary channel)
+        w.write(0, 2);
+        w.write(0, 3);
+        // WL ch 1: mode 0, wl[0] = 1 (active secondary channel -> used_quant_units = 1)
+        w.write(0, 2);
+        w.write(1, 3);
+        // SF ch 0: mode 0, sf[0] = 0
+        w.write(0, 2);
+        w.write(0, 6);
+        // SF ch 1: mode 0, sf[0] = 30
+        w.write(0, 2);
+        w.write(30, 6);
+        // Code table: use_full_table = 1
+        w.write(1, 1);
+        // CT ch 0: table_type = 0, mode = 3 (no-op on ch 0 -> 0 extra bits)
+        w.write(0, 1);
+        w.write(3, 2);
+        // CT ch 1: table_type = 0, mode = 0, num_vals_flag = 0, tab[0] = 0 (3 bits)
+        w.write(0, 1);
+        w.write(0, 2);
+        w.write(0, 1);
+        w.write(0, 3);
+        // Spectrum ch 0: wl[0] == 0 -> 0 bits
+        // Spectrum ch 1: tab_index = 0 (group_size=1, num_coeffs=4, bits=2, signed), 4 symbols
+        for _ in 0..4 {
+            w.write(0b1000, 4);
+        }
+        // Stereo flags: swap_channels = 0, negate_coeffs = 0
+        w.write(0, 1);
+        w.write(0, 1);
+        // Window shape: ch 0 = 0, ch 1 = 0
+        w.write(0, 1);
+        w.write(0, 1);
+        // Gain control: ch 0 present = 0, ch 1 present = 0
+        w.write(0, 1);
+        w.write(0, 1);
+        // Tones: present = 0
+        w.write(0, 1);
+        // Global noise: present = 0
+        w.write(0, 1);
+        // Terminator = 11
+        w.write(3, 2);
+
+        let mut pkt = w.finish();
+        pkt.resize(280, 0);
+
+        let mut dec = Atrac3PlusDecoder::new(2, 280).unwrap();
+        let mut out1 = [0.0f32; 2 * FRAME_SAMPLES];
+        let mut out2 = [0.0f32; 2 * FRAME_SAMPLES];
+        assert_eq!(dec.decode_f32_planar(&pkt, &mut out1).unwrap(), FRAME_SAMPLES);
+        assert_eq!(dec.decode_f32_planar(&pkt, &mut out2).unwrap(), FRAME_SAMPLES);
+        let ch0_energy: f32 = out2[..FRAME_SAMPLES].iter().map(|v| v * v).sum();
+        let ch1_energy: f32 = out2[FRAME_SAMPLES..].iter().map(|v| v * v).sum();
+        assert_eq!(ch0_energy, 0.0);
+        assert!(ch1_energy > 1e-4, "expected non-zero ch1 PCM, got {ch1_energy}");
+        assert!(out2.iter().all(|v| v.is_finite()));
     }
 
     #[cfg(feature = "alloc")]
